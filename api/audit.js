@@ -3,11 +3,11 @@
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const apiKey = req.headers["x-api-key"] || process.env.XAI_API_KEY;
+  const apiKey = req.headers["x-api-key"] || process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return res.status(200).json({
       mode: "demo",
-      message: "No API key provided. Enter an xAI API key (BYOK) to run a live vision audit.",
+      message: "No API key provided. Enter a free Google AI Studio (Gemini) API key to run a live audit.",
     });
   }
 
@@ -15,6 +15,14 @@
   if (!imageBase64) {
     return res.status(400).json({ error: "Missing imageBase64 in request body." });
   }
+
+  // Split data URL ("data:image/jpeg;base64,...") into mimeType + raw base64
+  const match = imageBase64.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) {
+    return res.status(400).json({ error: "Invalid image data URL." });
+  }
+  const mimeType = match[1];
+  const base64Data = match[2];
 
   const systemPrompt = `You are CivicLens UX, an accessibility and plain-language auditor for public-service and mobile UI screens.
 Analyze the uploaded screenshot and return ONLY valid JSON (no markdown fences, no commentary) matching this exact schema:
@@ -78,27 +86,28 @@ Analyze the uploaded screenshot and return ONLY valid JSON (no markdown fences, 
 Keep bounding boxes (bbox) as percentages (0-100) relative to the screenshot dimensions. Include 2-3 contrast issues, 2-3 form friction issues, 2 plain-language rewrites with Tamil, all 3 personas, and 3 handoff actions.`;
 
   try {
-    const response = await fetch("https://api.x.ai/v1/chat/completions", {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "grok-2-vision-1212",
-        temperature: 0.2,
-        messages: [
-          { role: "system", content: systemPrompt },
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: "application/json",
+        },
+        contents: [
           {
             role: "user",
-            content: [
+            parts: [
               {
-                type: "text",
                 text: `Audit this uploaded UI screenshot (${fileName || "screen.png"}) and return the JSON object only.`,
               },
               {
-                type: "image_url",
-                image_url: { url: imageBase64 },
+                inline_data: {
+                  mime_type: mimeType,
+                  data: base64Data,
+                },
               },
             ],
           },
@@ -109,11 +118,11 @@ Keep bounding boxes (bbox) as percentages (0-100) relative to the screenshot dim
     const data = await response.json();
     if (!response.ok) {
       return res.status(response.status).json({
-        error: data?.error?.message || "Upstream vision API error",
+        error: data?.error?.message || "Upstream Gemini API error",
       });
     }
 
-    const raw = data?.choices?.[0]?.message?.content || "";
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
     const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
     const audit = JSON.parse(cleaned);
     return res.status(200).json({ mode: "live", audit });
