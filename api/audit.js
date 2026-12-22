@@ -84,63 +84,76 @@ Analyze the uploaded screenshot and return ONLY valid JSON (no markdown fences, 
 }
 Keep bounding boxes (bbox) as percentages (0-100) relative to the screenshot dimensions. Include 2-3 contrast issues, 2-3 form friction issues, 2 plain-language rewrites with Tamil, all 3 personas, and 3 handoff actions.`;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
+  let lastError = null;
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `Audit this uploaded UI screenshot (${fileName || "screen.png"}) and return the JSON object only.`,
-              },
-              {
-                inline_data: {
-                  mime_type: mimeType,
-                  data: base64Data,
-                },
-              },
-            ],
+  for (const model of models) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json",
           },
-        ],
-      }),
-    });
-
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: data?.error?.message || "Upstream Gemini API error",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Audit this uploaded UI screenshot (${fileName || "screen.png"}) and return the JSON object only.`,
+                },
+                {
+                  inline_data: {
+                    mime_type: mimeType,
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+        }),
       });
-    }
 
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-    const audit = JSON.parse(cleaned);
-    return res.status(200).json({ mode: "live", audit });
-  } catch (err) {
-    if (err.name === "AbortError") {
-      return res.status(504).json({
-        error: "Gemini API timed out after 25s. Please try again with a smaller screenshot.",
+      const data = await response.json();
+      if (!response.ok) {
+        const msg = data?.error?.message || "Upstream Gemini API error";
+        lastError = { status: response.status, error: msg };
+        if (response.status === 429 || response.status === 503) {
+          continue;
+        }
+        return res.status(response.status).json({ error: msg });
+      }
+
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const cleaned = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      const audit = JSON.parse(cleaned);
+      return res.status(200).json({ mode: "live", model, audit });
+    } catch (err) {
+      if (err.name === "AbortError") {
+        lastError = {
+          status: 504,
+          error: `Gemini API (${model}) timed out after 25s. Please try again with a smaller screenshot.`,
+        };
+        continue;
+      }
+      return res.status(500).json({
+        error: "Vision audit failed",
+        details: err.message,
       });
+    } finally {
+      clearTimeout(timeout);
     }
-    return res.status(500).json({
-      error: "Vision audit failed",
-      details: err.message,
-    });
-  } finally {
-    clearTimeout(timeout);
   }
-}
 
+  return res.status(lastError?.status || 503).json({
+    error: lastError?.error || "All Gemini models are currently busy. Please try again.",
+  });
+}
