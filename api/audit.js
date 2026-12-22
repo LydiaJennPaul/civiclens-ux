@@ -16,7 +16,6 @@
     return res.status(400).json({ error: "Missing imageBase64 in request body." });
   }
 
-  // Split data URL ("data:image/jpeg;base64,...") into mimeType + raw base64
   const match = imageBase64.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) {
     return res.status(400).json({ error: "Invalid image data URL." });
@@ -85,11 +84,15 @@ Analyze the uploaded screenshot and return ONLY valid JSON (no markdown fences, 
 }
 Keep bounding boxes (bbox) as percentages (0-100) relative to the screenshot dimensions. Include 2-3 contrast issues, 2-3 form friction issues, 2 plain-language rewrites with Tamil, all 3 personas, and 3 handoff actions.`;
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         generationConfig: {
@@ -127,9 +130,16 @@ Keep bounding boxes (bbox) as percentages (0-100) relative to the screenshot dim
     const audit = JSON.parse(cleaned);
     return res.status(200).json({ mode: "live", audit });
   } catch (err) {
+    if (err.name === "AbortError") {
+      return res.status(504).json({
+        error: "Gemini API timed out after 25s. Please try again with a smaller screenshot.",
+      });
+    }
     return res.status(500).json({
       error: "Vision audit failed",
       details: err.message,
     });
+  } finally {
+    clearTimeout(timeout);
   }
 }
